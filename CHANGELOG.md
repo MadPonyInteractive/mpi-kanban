@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`guard-shell` blocks `find` on a whole drive.** A `find` started on `/`,
+  `/c`, `C:/`, `C:\` (or their `/*` globs) is refused, from Bash or
+  PowerShell, including inside `bash -c '...'` and `$(...)`. In Git Bash `/`
+  mounts every drive, and when the tool call times out the `find` is not
+  killed: on 2026-11-30 an orphaned `find / -maxdepth 6 -name gpu_lease.py`
+  held 1.44 million handles by midnight and froze File Explorer's
+  drag-and-drop, as one had on 2026-11-14. The block points the agent to the
+  Glob tool or a named folder. `find .`, a repo path, `/tmp`, any start point
+  below a drive root, and `find / -maxdepth 0` or `1` (which cannot walk) are
+  still allowed. Replayed over 3,224 past `find` commands from local
+  transcripts, it blocks 144, all of them walks of a whole drive.
+
 ## [1.10.1] - 2026-11-26
 
 ### Fixed

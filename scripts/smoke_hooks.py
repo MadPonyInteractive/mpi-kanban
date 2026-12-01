@@ -257,6 +257,25 @@ def main():
         code, _ = run("guard-shell.py", powershell_payload(root, 'echo "a@"\necho done'))
         checks.append(("guard-shell allows an @ glued to a word", code == 0))
 
+        # The 2026-11-30 command: orphaned after a timeout, it broke Explorer.
+        code, err = run("guard-shell.py",
+                        bash_payload(root, "find / -maxdepth 6 -name gpu_lease.py"))
+        checks.append(("guard-shell blocks find on / (Git Bash mounts every drive)",
+                       code == 2 and "whole drive" in err and "Glob" in err))
+
+        code, err = run("guard-shell.py", powershell_payload(root, "find C:\\ -name x"))
+        checks.append(("guard-shell blocks find on a bare drive root from PowerShell",
+                       code == 2 and "whole drive" in err))
+
+        code, _ = run("guard-shell.py", bash_payload(root, "find . -name x"))
+        checks.append(("guard-shell allows find on a repo-relative path", code == 0))
+
+        code, _ = run("guard-shell.py", bash_payload(root, "find /tmp -name x"))
+        checks.append(("guard-shell allows find below a drive root", code == 0))
+
+        code, _ = run("guard-shell.py", bash_payload(root, "find / -maxdepth 0 >/dev/null"))
+        checks.append(("guard-shell allows find / -maxdepth 0 (cannot walk)", code == 0))
+
         code, err = run("guard-git.py",
                         powershell_payload(root, "git checkout -- src/"))
         checks.append(("guard-git blocks a destructive checkout from PowerShell",

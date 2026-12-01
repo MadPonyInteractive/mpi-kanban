@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse guard: refuse the two shell forms that fail silently on Windows.
+"""PreToolUse guard: refuse the shell forms that fail silently on Windows.
 
 838 `Command Failed` events in the measured data, a large share of them this
 class. Both forms are *quoting* failures, not logic failures, which is why they
@@ -18,6 +18,12 @@ What it blocks:
    a commit message or a regex arrives altered and the command still exits 0.
    This is the PowerShell shape of the same failure as 1 and 2; the guard
    started seeing it when the matcher was widened to the `PowerShell` tool.
+4. **`find` on `/` or a bare drive root** (`/`, `/c`, `C:/`, `C:\\`, and their
+   `/*` globs). Git Bash mounts every drive under `/`, so the walk covers the
+   whole machine, and when the tool call times out the `find` is orphaned and
+   keeps running for hours. On 2026-11-14 and again on 2026-11-30 one held 1.44
+   million handles by midnight and broke File Explorer's drag-and-drop. This
+   one is not a quoting failure, and it applies to single-line commands too.
 
 What it deliberately allows:
 
@@ -27,6 +33,11 @@ What it deliberately allows:
   * PowerShell LITERAL here-strings (`@'` ... `'@`), where nothing expands --
     the same sanctioned form as a single-quoted `python -c`
   * every command in a project with no `board.json`
+  * `find .`, `find <repo path>`, `find /tmp`, `find /c/AI/...` -- any start
+    point below a drive root -- and `find /` as words inside quoted text such
+    as a commit message, where `find` is not in command position
+  * `find / -maxdepth 0` or `1`: it reads the root's own entries at most and
+    cannot walk (`find / -maxdepth 0 >/dev/null` is a common agent idiom)
 
 Detection is deliberately narrow. A heredoc opener is only recognised when the
 delimiter ends its line AND the command spans lines -- a real heredoc always
@@ -53,6 +64,16 @@ CONTINUATION = re.compile(r"\\[ \t]*\r?\n")
 # same "a real one always does both" narrowing the heredoc rule uses.
 PS_HERESTRING_OPEN = re.compile(r"(?<![\w\"'])@\"[ \t]*\r?$", re.M)
 PS_HERESTRING_CLOSE = re.compile(r"^[ \t]*\"@", re.M)
+
+# Characters that end one command and put the next word in command position.
+# Backtick and `(` cover command substitution, `&` also PowerShell's call
+# operator (`& 'C:\...\find.exe' /`).
+BOUNDARY = set(";&|()\n`")
+# A shell flag whose next argument is itself a command line (`bash -c '...'`).
+RUNS_NEXT = {"-c", "-lc", "-command"}
+FIND_NAMES = {"find", "find.exe"}
+# After `\` -> `/` and collapsing `//`: `/`, `/c`, `/c/`, `C:/`, and `/*` globs.
+DRIVE_ROOT = re.compile(r"/\*?|/[a-z](?:/\*?)?|[a-z]:/\*?", re.I)
 
 HEREDOC_MSG = """BLOCKED: this command opens a heredoc (`<<{delim}`).
 
@@ -94,11 +115,113 @@ Do this instead:
 The closing delimiter must sit at column 0 with nothing before it, in either
 form."""
 
+FIND_ROOT_MSG = """BLOCKED: this command runs `find` on `{root}`, a whole drive.
+
+In Git Bash `/` mounts every drive (C:, D:, ...), so this walks the entire
+machine. When the tool call times out, the `find` is NOT killed: it stays
+orphaned for hours, leaking handles until File Explorer breaks. On 2026-11-30
+one held 1.44 million handles and froze drag-and-drop; 2026-11-14 the same.
+
+Do this instead:
+  * the Glob tool, e.g. pattern `**/gpu_lease.py` with a `path` you know
+  * or `find` from a repo-relative path:   find . -name x
+  * outside the repo, name the folder:     find ~/.claude/plugins -name x
+  * to see what a drive holds:             ls /c   (never a recursive walk)"""
+
+
+def _words(command):
+    """The shell words of `command`, with None at each command boundary.
+
+    Quotes are removed. A backslash stays literal, so a Windows path keeps it,
+    except before a boundary character, which it escapes as Bash does: the
+    `\\(` of a find expression is the word `(`, not a boundary.
+    """
+    out, word, quote, i = [], None, None, 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            elif ch == "\\" and quote == '"' and command[i + 1:i + 2] in ('"', "\\"):
+                word += command[i + 1]  # Bash's `\"` and `\\` inside "..."
+                i += 1
+            else:
+                word += ch
+        elif ch in "'\"":
+            quote, word = ch, word or ""
+        elif ch == "\\" and command[i + 1:i + 2] in BOUNDARY - {"\n", ""}:
+            word = (word or "") + command[i + 1]
+            i += 1
+        elif ch in BOUNDARY or ch.isspace():
+            if word is not None:
+                out.append(word)
+                word = None
+            if ch in BOUNDARY:
+                out.append(None)
+        else:
+            word = (word or "") + ch
+        i += 1
+    if word is not None:
+        out.append(word)
+    return out
+
+
+def _start_points(args):
+    """`find`'s start points: the words after its leading options, before the
+    expression (the first word opening with `-`, `(` or `!`)."""
+    points, i = [], 0
+    while i < len(args) and args[i] is not None:
+        arg = args[i]
+        if arg in ("-H", "-L", "-P") or re.fullmatch(r"-O\d", arg):
+            i += 1
+        elif arg == "-D":
+            i += 2
+        elif arg[:1] in ("-", "(", "!"):
+            break
+        else:
+            points.append(arg)
+            i += 1
+    return points
+
+
+def find_drive_root(command):
+    """The drive-root start point a `find` in `command` would walk, or None."""
+    words = _words(command)
+    at_command = True
+    for i, word in enumerate(words):
+        if word is None:
+            at_command = True
+            continue
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        # A command line inside a word: `bash -c '...'`, or a substitution
+        # inside double quotes, `"$(find / ...)"`.
+        inner = nxt if word.lower() in RUNS_NEXT else None
+        if inner is None and ("$(" in word or "`" in word):
+            inner = re.split(r"\$\(|`", word, maxsplit=1)[1]
+        hit = find_drive_root(inner) if inner else None
+        if hit:
+            return hit
+        if at_command and re.split(r"[/\\]", word)[-1].lower() in FIND_NAMES:
+            args = words[i + 1:]
+            args = args[:args.index(None)] if None in args else args
+            if any(a == "-maxdepth" and b in ("0", "1") for a, b in zip(args, args[1:])):
+                continue  # reads the root's own entries at most -- it cannot walk
+            for point in _start_points(args):
+                if DRIVE_ROOT.fullmatch(re.sub(r"/+", "/", point.replace("\\", "/"))):
+                    return point
+        at_command = False
+    return None
+
 
 def decide(command):
     """Return a block reason for a shell command, or None to allow."""
-    if not isinstance(command, str) or "\n" not in command:
-        return None  # a single-line command can be none of these forms
+    if not isinstance(command, str):
+        return None
+    root = find_drive_root(command)
+    if root:
+        return FIND_ROOT_MSG.format(root=root)
+    if "\n" not in command:
+        return None  # a single-line command can be none of the quoting forms
     if CONTINUATION.search(command):
         return CONTINUATION_MSG
     opener = HEREDOC.search(command)
@@ -145,6 +268,35 @@ def _selftest():
     assert decide("cmd <<< 'herestring'") is None
     assert decide("echo one\necho two") is None
     assert decide(None) is None
+
+    # find on a whole drive -- the 2026-11-30 command first.
+    for cmd in ("find / -maxdepth 6 -name gpu_lease.py",
+                "find / -name x", "find // -name x", "find /* -name x",
+                "find /c -name x", "find /d/ -name x", "find /c/* -name x",
+                "find C:/ -name x", "find C:\\ -name x", "find 'C:\\' -name x",
+                'find "C:\\\\" -name x', "find D:/ -name x",
+                "find -L / -name x", "find -O3 -D stat / -name x",
+                "find . /c -name x", "cd repo && find / -name x",
+                "find / -maxdepth 2 -name x", "find / -maxdepth 0; find /d -name x",
+                "ls | find /", "x=$(find / -name y)", "echo `find / -name y`",
+                'echo "$(find / -name y)"', 'echo "n=`find /c -name y`"',
+                'bash -c "find / -name x"', "bash -lc 'cd /c; find / -name x'",
+                "/usr/bin/find / -name x",
+                "& 'C:\\Program Files\\Git\\usr\\bin\\find.exe' / -name x",
+                "echo one\nfind / -name x"):
+        assert decide(cmd) and "whole drive" in decide(cmd), cmd
+    for cmd in ("find . -name x", "find -name x", "find",
+                "find /tmp -name x", "find /c/AI/Mpi -name x",
+                "find C:/AI -name x", "find ~/.claude -name x",
+                "find . \\( -name a -o -name b \\) -print",
+                "find src ! -path /c -name x",
+                "find / -maxdepth 0 >/dev/null; ls scripts",
+                "find /c -maxdepth 1 -type d",
+                "git commit -m 'block find / in guard-shell'",
+                'git commit -m "guard: find / -name x is now blocked"',
+                "grep -n 'find /' hooks/guard-shell.py",
+                "ls /c", "findstr /s x *.py", "Get-ChildItem C:\\ -Filter x"):
+        assert decide(cmd) is None, cmd
     print("guard-shell selftest OK")
 
 
