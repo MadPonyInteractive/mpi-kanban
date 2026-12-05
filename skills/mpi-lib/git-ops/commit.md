@@ -40,9 +40,12 @@ python "${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/scripts/task_ops.py" commit-card <i
 It commits those card folders plus only those cards' entries in the two shared
 files (each card at the top of its column), builds the commit in a private
 index, then points the shared index at it for those paths. A peer's edits stay
-in the working tree. It refuses when a peer has one of those paths staged, and
-when `board.json` is gitignored. The board's first commit takes `board.json`
-whole, peer moves included. Commit your code separately with the recipe above.
+in the working tree. A peer's staged `board.json` or `events.jsonl` stays
+staged and out of your commit: it is rebuilt on top of your commit, so the
+peer's own commit later reverts nothing of yours. It refuses when a peer has a
+file inside one of your card folders staged, and when `board.json` is
+gitignored. The board's first commit takes `board.json` whole, peer moves
+included. Commit your code separately with the recipe above.
 
 ## The three ways it goes wrong
 

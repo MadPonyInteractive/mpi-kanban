@@ -700,12 +700,10 @@ def commit_card(root: Path, ids: list[str], message: str) -> str | None:
 
     # board.json: HEAD text, each card moved to the column it holds on disk.
     disk = load(board_path)
-    head_board = at_head(board_rel)
-    if head_board is None:
-        new_board = board_path.read_bytes()  # the board's first commit is all of it
-    else:
-        text = head_board.decode("utf-8-sig")
-        bom = head_board[:3] if head_board.startswith(b"\xef\xbb\xbf") else b""
+
+    def place_cards(raw: bytes) -> bytes:
+        text = raw.decode("utf-8-sig")
+        bom = raw[:3] if raw.startswith(b"\xef\xbb\xbf") else b""
         expected = json.loads(text)
         known = {i for col in (expected.get("columns") or {}).values() for i in col}
         for task_id in ids:
@@ -726,32 +724,41 @@ def commit_card(root: Path, ids: list[str], message: str) -> str | None:
                 text = re.sub(r'("next_id"\s*:\s*)\d+', rf"\g<1>{expected['next_id']}", text, count=1)
         if json.loads(text) != expected:
             raise Failure(f"could not edit {board_rel} cleanly - nothing was committed")
-        new_board = bom + text.encode("utf-8")
+        return bom + text.encode("utf-8")
+
+    head_board = at_head(board_rel)
+    # the board's first commit is all of it
+    new_board = board_path.read_bytes() if head_board is None else place_cards(head_board)
 
     # events.jsonl: HEAD bytes, then these cards' disk lines HEAD lacks, in HEAD's EOL.
-    head_events = at_head(events_rel) or b""
-    eol = b"\r\n" if b"\r\n" in head_events else b"\n"
-    have = Counter(line.strip() for line in head_events.splitlines())
     wanted = set(ids)
-    added = []
     events_path = board_root / "events.jsonl"
+    mine = []
     for line in (events_path.read_bytes().splitlines() if events_path.is_file() else []):
         line = line.strip()
         try:
             record = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(record, dict) or record.get("id") not in wanted:
-            continue
-        if have[line]:
-            have[line] -= 1
-        else:
-            added.append(line)
-    new_events = head_events
-    if added:
-        if new_events and not new_events.endswith(b"\n"):
-            new_events += eol
-        new_events += eol.join(added) + eol
+        if isinstance(record, dict) and record.get("id") in wanted:
+            mine.append(line)
+
+    def append_events(raw: bytes) -> tuple[bytes, list[bytes]]:
+        eol = b"\r\n" if b"\r\n" in raw else b"\n"
+        have = Counter(line.strip() for line in raw.splitlines())
+        added = []
+        for line in mine:
+            if have[line]:
+                have[line] -= 1
+            else:
+                added.append(line)
+        if added:
+            if raw and not raw.endswith(b"\n"):
+                raw += eol
+            raw += eol.join(added) + eol
+        return raw, added
+
+    new_events, added = append_events(at_head(events_rel) or b"")
 
     # The card folders are wholly this session's: every file on disk, as is.
     modes = {}  # an executable bit at HEAD survives; everything else is 100644
@@ -772,10 +779,36 @@ def commit_card(root: Path, ids: list[str], message: str) -> str | None:
         for gone in [p for p in modes if p.startswith(rel(folder) + "/")]:
             entries.setdefault(gone, None)  # tracked at HEAD, deleted on disk
 
-    staged = git(top, "diff", "--cached", "--name-only", "--", *entries).decode().split()
-    if staged:  # BEFORE update-ref: afterwards every path of mine reads as staged
+    # Checked BEFORE update-ref: afterwards every path of mine reads as staged.
+    staged = git(top, "diff", "--cached", "--name-only", "--no-renames", "--", *entries
+                 ).decode("utf-8").splitlines()
+    # A peer's staged board.json or events.jsonl is normal on a shared board and
+    # never enters this commit (the private index starts from HEAD). But the sync
+    # below must not overwrite it with my blob - their commit would then ship my
+    # entry without their move - and must not leave it as built on the old HEAD,
+    # where it reverts my entry. So it is rebuilt as THEIR staged bytes plus my
+    # entries, the same edit this commit makes to HEAD, and stays staged.
+    restage: dict[str, tuple[str, str]] = {}
+    for path in [p for p in staged if p in (board_rel, events_rel)]:
+        listed = git(top, "ls-files", "-s", "--", path).decode("utf-8").split()
+        if not listed:
+            raise Failure(f"another session has staged the removal of {path} - nothing was "
+                          "committed. Ask it to commit or unstage first.")
+        theirs = git(top, "cat-file", "blob", listed[1])
+        try:
+            ours = place_cards(theirs) if path == board_rel else append_events(theirs)[0]
+        except (Failure, ValueError) as exc:
+            raise Failure(f"another session has {path} staged and it cannot take these cards' "
+                          f"entries ({exc}) - nothing was committed. Ask it to commit or "
+                          "unstage first.") from None
+        restage[path] = (listed[0], blob(ours))
+    staged = [p for p in staged if p not in restage]
+    if staged:  # inside the card folders: not mine to drop or to commit around
         raise Failure("another session has these staged in the shared index: "
-                      + ", ".join(staged) + " - nothing was committed")
+                      + ", ".join(staged) + " - nothing was committed. These are inside "
+                      "the card's own folder: ask that session to commit or unstage them, "
+                      "or, if you staged them yourself, unstage them by name "
+                      "(git restore --staged -- <path>) and run commit-card again.")
 
     with tempfile.TemporaryDirectory() as scratch:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
@@ -795,7 +828,10 @@ def commit_card(root: Path, ids: list[str], message: str) -> str | None:
     # Point the SHARED index at the commit for exactly these paths, or git status
     # shows each one as a staged revert of it. --add: new files are not in it yet.
     for path, sha in entries.items():
-        if sha is None:
+        if path in restage:  # a peer's staged copy, now on top of this commit
+            mode, sha = restage[path]
+            git(top, "update-index", "--add", "--cacheinfo", f"{mode},{sha},{path}")
+        elif sha is None:
             git(top, "update-index", "--force-remove", "--", path)
         else:
             git(top, "update-index", "--add", "--cacheinfo", f"{modes.get(path, '100644')},{sha},{path}")
@@ -1288,6 +1324,31 @@ def _selftest() -> None:
         assert load(board_path)["columns"]["doing"] == [mine, peer], "the peer's move is on disk"
         assert board_rel in run("diff", "--name-only").decode(), "the peer's move still pending"
         assert commit_card(root, [new], "again") is None, "nothing new to commit"
+
+        # a peer has board.json + events.jsonl staged, which is normal on a shared
+        # board (Cubric-Vision, 2026-12-05): my card still lands, and theirs stays
+        # staged and uncommitted, rebuilt on top of my commit so it reverts nothing
+        events_rel = events_path.relative_to(root).as_posix()
+        run("add", "--", board_rel, events_rel)
+        peer_line = [ln for ln in events_path.read_bytes().splitlines()
+                     if f'"{peer}"' in ln.decode() and b"task.moved" in ln]
+        assert len(peer_line) == 1, peer_line
+        move(root, new, "doing", None, "", "me")
+        commit = commit_card(root, [new], "while a peer has the board staged")
+        assert commit and run("rev-parse", "HEAD").decode().strip() == commit
+        columns = json.loads(run("show", f"HEAD:{board_rel}"))["columns"]
+        assert columns["todo"] == [peer] and columns["doing"] == [new, mine], columns
+        columns = json.loads(run("show", f":{board_rel}"))["columns"]
+        assert columns["todo"] == [] and columns["doing"] == [new, mine, peer], columns
+        head_events, staged_events = run("show", f"HEAD:{events_rel}"), run("show", f":{events_rel}")
+        assert peer_line[0].strip() not in head_events and peer_line[0].strip() in staged_events
+        new_moved = [ln.strip() for ln in head_events.splitlines()
+                     if f'"{new}"' in ln.decode() and b"task.moved" in ln]
+        assert len(new_moved) == 1 and new_moved[0] in staged_events, "my line stays staged too"
+        assert run("diff", "--cached", "--name-only").decode().split() == [board_rel, events_rel]
+        run("commit", "-q", "-m", "the peer's own commit")  # a bare commit reverts nothing
+        assert json.loads(run("show", f"HEAD:{board_rel}"))["columns"]["doing"] == [new, mine, peer]
+        assert new_moved[0] in run("show", f"HEAD:{events_rel}")
 
         # a peer mid-commit on a path of mine: refuse before anything moves
         before = run("rev-parse", "HEAD")

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`commit-card` works while another session has `board.json` or
+  `events.jsonl` staged.** It refused, so on a busy shared board, where a
+  peer having those two files staged is normal, a card's board entry could
+  stay uncommitted indefinitely. The peer's staged copy never entered the
+  commit; the refusal was there so the step that brings the shared index in
+  line would not overwrite it. Now that step rebuilds the peer's staged copy
+  as their bytes plus your cards' entries: it stays staged and uncommitted,
+  and when the peer commits it, your entry is not reverted. A staged file
+  inside one of your card folders is still refused, and the message now says
+  how to unstage it.
+
 ## [1.11.0] - 2026-12-05
 
 ### Added
