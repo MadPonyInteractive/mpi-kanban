@@ -17,6 +17,10 @@ push_policy controls what `mpi-end-session` does after it commits:
   never  do not push; report the branch as unpushed
 A rejected push retries once after `git fetch` + `git merge --ff-only`, then
 reports. It never force-pushes and never rebases a shared tree.
+
+research_root (optional frontmatter key) is the folder that holds one
+sub-folder per research subject, each with a shared `findings.md` that
+`task_ops.py finding --subject` writes. Absent means `docs/research`.
 -->
 
 

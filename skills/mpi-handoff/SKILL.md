@@ -28,6 +28,18 @@ Read them; do not reconstruct a session from a large context. Add only the
 delta since the last note - a few lines. No plan file -> skip; the JSON carries
 the state.
 
+Then the findings: the card's `.agents/mpi-kanban/tasks/<id>/research/findings.md`
+and the shared subjects it lists. This handoff is replaced by the next one,
+those files are not, so a lesson only this JSON carries is gone two sessions
+from now. Anything this session
+learned that is not in it yet - what worked, what failed, what stayed
+inconclusive, what the user decided, a tool or environment trap - goes in now,
+one line each, under its subject (the technique, or the job's own folder):
+`python "${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/scripts/task_ops.py" finding <id> holds|ruled-out|inconclusive|decided|trap "<what - why - where the evidence is>" [--subject <subject> [--other]]`
+`mpi-continue` writes these as it goes, so this is a top-up of a few lines,
+never a review of the session. A subject file written this session is one of
+the session's files in step 2. No card -> skip.
+
 Notes missing, empty, or older than the work on disk -> reconstruct from
 `git diff --stat HEAD` plus context, and say so; a silent fallback hides the
 skipped cheap path:
@@ -96,8 +108,8 @@ filename and `id`.
   },
   "context": {
     "key_decisions": ["<decision and why>"],
-    "constraints": ["<gotcha the next session would otherwise rediscover>"],
-    "files_to_read_first": ["<path>"]
+    "constraints": ["<what the NEXT step needs to know; a lasting lesson is a finding, not this>"],
+    "files_to_read_first": [".agents/mpi-kanban/tasks/<id>/research/findings.md", "<path>"]
   },
   "resume_prompt": "<self-contained paragraph naming the handoff path and task ID>"
 }
@@ -109,8 +121,11 @@ clear while the Claude session id does not, so it is how `mpi-continue` finds
 this handoff in a cleared tab.
 
 `resume_prompt` must stand alone: the fresh session remembers none of this.
-Keep `context` tight - three constraints it would rediscover beat fifteen it
-knows. Older keys (`to_role`, `allowed_actions`, `knowledge_preservation`,
+`files_to_read_first` starts with the card's findings file whenever it exists,
+named whole - never "the last rows" of it or of any log. It lists the card's
+subjects, and `mpi-continue` reads those with it. `context` is for the
+next step only and has no fixed size: what a later session would also need is a
+finding. Older keys (`to_role`, `allowed_actions`, `knowledge_preservation`,
 `project_knowledge`, `rules_active`) stay legal to read and are simply absent.
 `from_session` is NOT optional: it is the only thing tying an abandoned file
 claim back to the session that walked away.

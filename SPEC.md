@@ -705,9 +705,10 @@ both lives inline in each skill that prints it, not behind a pointer, and
 `validate_report_contract()` in `scripts/validate_plugin.py` keeps the copies
 in step.
 
-- **Brief** (`mpi-continue`): exactly `Next:`, `How:`, `Risk:`, plus
-  `Heads-up:` only when there is plan drift, a peer holding a needed file, or
-  an open message. It stays a stop.
+- **Brief** (`mpi-continue`): exactly `Next:`, `How:`, `Risk:`, plus `Known:`
+  only when the card has a findings file (how many findings were read, and the
+  one that shapes the step), plus `Heads-up:` only when there is plan drift, a
+  peer holding a needed file, or an open message. It stays a stop.
 - **Mid-work stops** (`mpi-continue`, the `mpi-execute-parallel` worker
   briefing): a look-and-feel or product call, an eye-test, anything public,
   sent as the user, or irreversible, and anything that costs money. Money
@@ -776,6 +777,36 @@ task-local pointer under `.agents/mpi-kanban/tasks/<id>/handoffs/` that
 references the canonical state handoff. The canonical handoff remains under
 `state/handoffs/`; task-local pointers are discovery aids for task lookup and
 must not duplicate long handoff state.
+
+A handoff carries the next step, not what the card has learned. Each one is
+written fresh and replaced by the next, so a lesson only a handoff holds is
+gone two sessions later. What has been learned lives in findings files: one
+dated line per finding under `## Holds`, `## Ruled out`, `## Inconclusive`,
+`## Decided`, or `## Traps`, added with `task_ops.py finding` and never rewritten.
+
+Research is filed by subject, not by card, because several jobs lean on one
+subject and a session on one job learns things another job needs. A subject is
+a folder in the research tree, of two sorts: the job's own (its flow or model,
+`flows/lipsync`), and under `techniques/` each technique or mechanism it uses
+(`techniques/ksampler-windowing`, `techniques/reference-pruning`). What is true
+of a technique is filed under the technique, never left inside one flow's
+folder. Each subject is started with one line saying what it is; `task_ops.py
+subjects` prints the map of them, which is how an agent recognises that its
+work is already known ground. A subject's
+findings live at `<research_root>/<subject>/findings.md` (`research_root` is
+`docs/research` unless the project profile's frontmatter names another folder)
+and are read by every card that lists the subject. A card's own file,
+`.agents/mpi-kanban/tasks/<id>/research/findings.md`, holds its card-only
+findings and, under `## Subjects`, the subjects it draws on.
+
+`mpi-continue` reads the card's file and every subject it lists before its
+brief (`task_ops.py findings <id>`) and adds a line after every attempt, a
+failed one included; `mpi-handoff` tops them up and lists the card's file
+first in `context.files_to_read_first`; `mpi-end-session` re-files a card-only
+finding another card could use under its subject. `validate_board.py` fails an
+open handoff that does not list its card's findings file, and `--fix` adds it.
+The card's file sits in the existing `research/` folder, so the card schema is
+unchanged.
 
 The final chat output leads with the breaker line, then `Committed:`, `Card:`,
 and `Handoff: <path> - <n> claim(s) released`, then the pasteable resume block

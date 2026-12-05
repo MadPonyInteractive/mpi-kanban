@@ -152,6 +152,42 @@ If SPEC and PLAN disagree, ask the user before choosing.
   every verified step. That note is what makes a cheap handoff possible; if it
   goes stale, `mpi-handoff` falls back to summarising a full context and the
   cost returns.
+- What a session learns lives in findings files, never in the handoff, and it
+  is filed by SUBJECT, not by card: `<research_root>/<subject>/findings.md`,
+  read by every card that lists the subject. The card's own
+  `tasks/<id>/research/findings.md` holds only card-only lines and that list.
+  The user asked for this by name on 2026-12-05: several sessions lean on one
+  subject, a session on job A learns what job B needs, and he was relaying it
+  between tabs by hand. Subjects are of two sorts and both stay: the job's own
+  folder (`flows/<flow>`, `models/<model>`), which whoever works that flow
+  reads, and `techniques/<technique>` (`techniques/ksampler-windowing`,
+  `techniques/reference-pruning`) for what more than one job uses. The first
+  build offered only the flow folders and he corrected it: the same technique
+  turns up under several flows, and knowledge left inside one flow's folder
+  never reaches the others. Do not drop either sort, and do not let a skill
+  file a technique finding under a flow. Each subject is started with a
+  one-line description, which is what lets the map (`task_ops.py subjects`)
+  tell two kinds of windowing apart; do not make the description optional.
+  Do not collapse it back to one file per card, and do
+  not make `--subject` attach the subject when `--other` is passed - that flag
+  is the job-A-helps-job-B case. A handoff is written fresh by each session and replaced by the
+  next, so it cannot carry session A's lesson to session C: on Cubric-Vision's
+  719 handoffs only 17% of one handoff's decisions and constraints were still
+  in the next, 68 lessons on 20 cards were dropped and then relearned, and 608
+  handoffs carried exactly three constraints because one sentence in
+  `mpi-handoff` said three beat fifteen (MPI-54, 2026-12-05). `mpi-continue`
+  reads the card's file and its subjects at Start and writes one line per attempt BEFORE its gate
+  block, failed attempts included; `mpi-handoff` only tops it up, which is a
+  file write and not the knowledge pass forbidden above. Do not put a number on
+  how many constraints a handoff carries, do not let a skill read "the last
+  rows" of the file, and do not move the write to the end of the session - by
+  then the failure is one of fifty things competing for a slot. The write is
+  `task_ops.py finding`, one command for the reason a card create is, and both
+  the command and the read step stay INLINE in the skills that run them;
+  `validate_findings_contract()` checks the copies. The card's file sits in the
+  existing `research/` folder, so it is not a new card field. The write is
+  locked (`add_line`) because several sessions on one subject is the normal
+  case; an unlocked read-modify-write drops a line silently.
 - Every report leads with whether anything breaks users (`BREAKS USERS:` |
   `Nothing breaking` | `Not checked:`), and the brief stays a stop. The user
   reads two messages per session, the brief and the report, and had been

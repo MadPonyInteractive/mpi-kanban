@@ -217,6 +217,16 @@ brainstorm -> create-plan/create-large-plan -> continue -> end-session -> cleanu
   under `.agents/mpi-kanban/state/handoffs/`, and prints a paste-ready resume
   block - typically under two minutes, because it reads the running notes
   `mpi-continue` keeps in the plan instead of summarising the session.
+- Findings are what holds, what you decided, what was ruled out, and the
+  traps, plus what stayed inconclusive, one dated line each. They are filed by
+  subject, each with a one-line description: the job's own folder (its flow or
+  model) and, under `techniques/`, each technique it uses, such as
+  `techniques/ksampler-windowing`. The file is `docs/research/<subject>/findings.md`, and
+  shared: an agent reads the map of subjects, opens the ones its work touches,
+  and every card that lists a subject reads it, so what one session
+  works out reaches the others without you relaying it. A handoff is replaced
+  by the next one; these files are not. `mpi-continue` reads them before every
+  brief and adds a line after every attempt, failed ones included.
 - `mpi-end-session` is close-out for finished work: rules, docs, memory,
   knowledge healing, the `validating` sweep, commit, and closing the card. It
   runs once per job, not once per session.
@@ -232,8 +242,9 @@ The skills are built so you read two messages per session: the brief and the
 report.
 
 - **The brief.** Before implementing, `mpi-continue` prints `Next:`, `How:`,
-  `Risk:`, and a `Heads-up:` line only when there is one (plan drift, a peer
-  holding a file, an open message), then waits for your go. It is the one
+  `Risk:`, a `Known:` line when the card has findings (how many it read, and
+  the one that shapes this step), and a `Heads-up:` line only when there is one
+  (plan drift, a peer holding a file, an open message), then waits for your go. It is the one
   planned stop, because it is where a wrong approach costs nothing to catch.
 - **Mid-work stops** happen only for a look-and-feel or product call, an
   eye-test, anything public, sent as you, or irreversible, and anything that

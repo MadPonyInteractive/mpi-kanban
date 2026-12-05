@@ -71,6 +71,11 @@ Only `task.json` is required at creation. Create linked files when the workflow
 needs them. Keep long-form plans, checklists, validation notes, handoffs, and
 research outside the card JSON.
 
+`research/findings.md` is the one file there with a fixed shape: what the card
+has learned and which shared subjects it draws on, read whole by every session
+that picks it up and never rewritten.
+It needs no link of its own; see `findings.md` in this folder.
+
 ---
 
 ## `task.json`

@@ -57,8 +57,9 @@ Stay inside `.agents/mpi-kanban/tasks/<id>/` and read direct links only:
 6. Recent activity: last 10 lines of `events.jsonl`, when present.
 7. Handoffs: list files under `handoffs/` and read only the newest one unless
    the user asks for all.
-8. Research: list files under `research/`; read only a named research file or
-   the newest one if the task summary depends on it.
+8. Research: `research/findings.md` when present - what the card has learned
+   and the shared subjects it lists; read it whole. List the other files under `research/`; read only a named
+   one, or the newest if the task summary depends on it.
 
 A large `plan.md` is the common case on an umbrella card. Read it, but report
 from its `## Current State` and `## Remaining Work`; do not replay its phases.

@@ -30,6 +30,26 @@ Usage:
     python task_ops.py release [--session <claude-session-id>] [--status complete]
                              [--root .]
     python task_ops.py commit-card MPI-42 [MPI-43 ...] -m "subject" [--root .]
+    python task_ops.py finding MPI-42 holds|ruled-out|inconclusive|decided|trap
+                             "what - why - evidence"
+                             [--subject techniques/ksampler-windowing [--other] [--new "what it is"]]
+    python task_ops.py subject MPI-42 techniques/ksampler-windowing [--new "what it is"]
+    python task_ops.py findings MPI-42
+    python task_ops.py subjects
+
+`finding` adds one dated line to `tasks/<id>/research/findings.md`, the file
+every session on the card reads before it tries anything. It creates the file
+on first use and never rewrites a line already there. With `--subject` the line
+goes to `<research_root>/<subject>/findings.md` instead - shared by every card
+that lists the subject - and the subject is listed on this card; `--other`
+files it without listing it, for a finding about someone else's job.
+`subject` lists a subject on a card; `findings` prints everything the card must
+read: its own file, every subject it lists, and the map of the other subjects.
+`subjects` prints the whole map. A subject is a folder in the research tree:
+the job's own (its flow or model) or, under `techniques/`, a technique more
+than one job uses. It is started with `--new` and one line saying what it is,
+so the map can tell two neighbours apart. `research_root` is `docs/research`
+unless the project profile's frontmatter names another folder.
 
 `commit-card` commits those cards' folders plus ONLY their own entries in
 `board.json` and the root `events.jsonl`, through a private index, so a peer's
@@ -50,6 +70,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -57,6 +78,8 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from validate_board import (  # noqa: E402
     FILE_CLAIM_STATUSES,
+    FINDING_SECTIONS,
+    FINDINGS_FILE,
     TASK_COLUMNS,
     TASK_MATURITY_BY_COLUMN,
     append_event,
@@ -75,6 +98,25 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "task.json"
 DEFAULT_MATURITY = {"todo": "planned", "doing": "in-progress", "done": "complete"}
 REQUIRED_LINK = {"doing": "checklist", "done": "validation"}  # the validator's own rule
 MAX_ATTEMPTS = 10  # every loser retries at the same free id, so this must exceed the herd
+FINDINGS_CAP = 150  # lines; past it the file is a log again and gets read from the tail
+CARD_HEAD = (
+    "# {name} findings\n\n"
+    "What this card has learned, and under `## Subjects` the shared subjects it\n"
+    "draws on. Read ALL of it before an attempt. One dated line per finding, with\n"
+    "where the evidence is. A line that stops being true is struck\n"
+    "(`~~line~~ - why`), not deleted.\n"
+)
+SUBJECT_HEAD = (
+    "# {name} findings\n\n"
+    "> {about}\n\n"
+    "What every card working on this subject has learned. Read ALL of it before an\n"
+    "attempt. One dated line per finding, with where the evidence is. A line that\n"
+    "stops being true is struck (`~~line~~ - why`), not deleted.\n"
+)
+SUBJECTS = "Subjects"  # the card file's own heading
+SUBJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*$")
+RESEARCH_ROOT = "docs/research"  # `research_root:` in the profile's frontmatter wins
+NEW_HINT = '--new "<one line: what it is, and what tells it from its neighbours>"'
 
 
 class Failure(Exception):
@@ -330,6 +372,222 @@ def release(root: Path, session_id: str, status: str) -> list[str]:
     return released
 
 
+def research_root(root: Path) -> Path:
+    """Where subject findings live. A project that keeps a research tree keeps using it."""
+    rel = RESEARCH_ROOT
+    try:
+        text = root.joinpath(*BOARD_DIR, "project-profile.md").read_text(encoding="utf-8-sig")
+    except OSError:
+        text = ""
+    if text.startswith("---"):
+        match = re.search(r"^research_root:[ \t]*(.+?)[ \t\r]*$", text.split("\n---", 1)[0], re.M)
+        if match:
+            rel = match.group(1).strip("\"'")
+    top, base = root.resolve(), (root / rel).resolve()
+    if top not in base.parents:
+        raise Failure(f"research_root {rel!r} must be a folder inside the project")
+    return base
+
+
+def known_subjects(root: Path) -> list[str]:
+    base = research_root(root)
+    return sorted(p.parent.relative_to(base).as_posix() for p in base.rglob("findings.md")
+                  if p.parent != base) if base.is_dir() else []
+
+
+def describe(path: Path) -> tuple[str, int]:
+    """A subject file's one-line description (its `> ` line) and its count of findings."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return "", 0
+    match = re.search(r"(?m)^>[ \t]*(\S.*?)[ \t\r]*$", text)
+    return (match.group(1) if match else ""), len(re.findall(r"(?m)^- \d{4}-\d{2}-\d{2} ", text))
+
+
+def subject_map(root: Path, skip: tuple[str, ...] | list[str] = ()) -> str:
+    """One line per subject: name, what it is, how many findings.
+
+    This is what an agent reads to recognise its own work - "I am on windowing;
+    this one is the KSampler kind, that is mine" - before it tries anything. A
+    name alone cannot tell two kinds of windowing apart; the description does.
+    """
+    base = research_root(root)
+    rows = []
+    for name in known_subjects(root):
+        if name not in skip:
+            about, count = describe(base / name / "findings.md")
+            rows.append(f"  {name} - {about or '(no description: add a `> ` line under its title)'}"
+                        f" [{count}]")
+    return "\n".join(rows)
+
+
+def subject_file(root: Path, subject: str, new: str | None) -> Path:
+    """The findings file of one subject. One nobody started yet needs `new`: its description.
+
+    Research is filed by subject, not by card: the job's own folder, or a
+    technique more than one job uses, where one session's result is another's
+    dead end avoided. A typo must not quietly start a second folder
+    for the same subject, and a subject nobody can recognise is never opened,
+    so an unknown one is refused until the caller says in one line what it is.
+    """
+    if not SUBJECT.match(subject):
+        raise Failure("a subject is a folder path like techniques/ksampler-windowing, "
+                      f"not {subject!r}")
+    path = research_root(root) / subject / "findings.md"
+    if path.is_file():
+        return path
+    if not (new or "").strip():
+        raise Failure(f"no subject {subject!r} yet. Subjects on file:\n"
+                      f"{subject_map(root) or '  none yet'}\n"
+                      f"Use one of those, or start this one with {NEW_HINT}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    head = SUBJECT_HEAD.format(name=subject, about=" ".join(new.split()))
+    try:
+        with open(path, "x", encoding="utf-8", newline="\n") as handle:
+            handle.write(head + "".join(f"\n## {name}\n" for name in FINDING_SECTIONS.values()))
+    except FileExistsError:
+        pass  # another session started it in the same moment; theirs stands
+    return path
+
+
+def add_line(path: Path, head: str, headings: list[str], heading: str, entry: str,
+             needle: str | None = None) -> tuple[int, bool]:
+    """Put `- entry` at the end of `## heading`. Returns (lines, added).
+
+    Locked, because several sessions writing one subject is the normal case: an
+    unlocked read-modify-write drops a line silently, which is the very loss
+    this file exists to stop. A lock older than 30 s had its writer die.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_name(path.name + ".lock")
+    for _ in range(200):
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except (FileExistsError, PermissionError):
+            try:
+                if time.time() - lock.stat().st_mtime > 30:
+                    lock.unlink()
+            except OSError:
+                pass
+            time.sleep(0.05)
+    else:
+        raise Failure(f"{lock} is held by another writer; try again")
+    try:
+        raw = path.read_bytes().decode("utf-8-sig") if path.is_file() else head
+        newline = "\r\n" if "\r\n" in raw else "\n"
+        lines = raw.splitlines()
+        if any(needle in line for line in lines) if needle else f"- {entry}" in lines:
+            return len(lines), False
+        for name in headings:  # a hand-edited file may have lost one
+            if f"## {name}" not in lines:
+                lines += ["", f"## {name}"]
+        start = lines.index(f"## {heading}")
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")),
+                   len(lines))
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1  # after the section's last line, before the blank that closes it
+        lines[end:end] = [f"- {entry}"] if end > start + 1 else ["", f"- {entry}"]
+        path.write_bytes((newline.join(lines) + newline).encode("utf-8"))
+        return len(lines), True
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def card_findings(root: Path, task_id: str) -> Path:
+    _, _, tasks_root = paths(root)
+    if not (tasks_root / task_id / "task.json").is_file():
+        raise Failure(f"no card {task_id} under {tasks_root}")
+    return tasks_root / task_id / FINDINGS_FILE
+
+
+def attach(root: Path, task_id: str, subject: str,
+           new: str | None = None) -> tuple[Path, bool]:
+    """List `subject` on the card, so every session on the card reads its findings."""
+    shared = subject_file(root, subject, new)
+    _, added = add_line(card_findings(root, task_id), CARD_HEAD.format(name=task_id),
+                        [SUBJECTS, *FINDING_SECTIONS.values()], SUBJECTS, subject)
+    return shared, added
+
+
+def card_subjects(card: Path) -> list[str]:
+    """The subjects a card's findings file lists under `## Subjects`."""
+    try:
+        lines = card.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return []
+    if f"## {SUBJECTS}" not in lines:
+        return []
+    listed: list[str] = []
+    for line in lines[lines.index(f"## {SUBJECTS}") + 1:]:
+        if line.startswith("## "):
+            break
+        if line.startswith("- "):
+            listed.append(line[2:].strip())
+    return listed
+
+
+def subject_readers(root: Path, subject: str) -> list[str]:
+    """Every card that lists `subject`: who will see a line written there."""
+    _, _, tasks_root = paths(root)
+    return sorted((card.parents[1].name for card in tasks_root.glob(f"*/{FINDINGS_FILE}")
+                   if subject in card_subjects(card)),
+                  key=lambda task_id: (len(task_id), task_id))
+
+
+def finding(root: Path, task_id: str, kind: str, text: str, subject: str | None = None,
+            new: str | None = None, other: bool = False) -> tuple[Path, int, bool]:
+    """Add one dated line to a findings file. Returns (path, lines, added).
+
+    A handoff is written fresh and replaced by the next one, so a lesson only a
+    handoff carries is gone two sessions later: on Cubric-Vision 68 lessons
+    across 20 cards were dropped and then written again (MPI-54). These files
+    are the part that is never rewritten. One command, so recording a failed
+    try costs nothing - `mpi-continue` had no write step for a failure at all.
+
+    With `subject` the line goes to that subject's shared file, signed with the
+    card, and the subject is listed on the card. Without, it stays on the card.
+    `other` is the session on job A that learns something about job B: the line
+    is filed under B's subject and A's card does not start reading B's file.
+    """
+    path = card_findings(root, task_id)
+    if kind not in FINDING_SECTIONS:
+        raise Failure(f"kind must be one of {', '.join(FINDING_SECTIONS)}, not {kind!r}")
+    text = " ".join(text.split())
+    if not text:
+        raise Failure("a finding needs text: what, why, and where the evidence is")
+    stamp = datetime.now().astimezone().date().isoformat()
+    kinds = list(FINDING_SECTIONS.values())
+    if subject is None:
+        count, added = add_line(path, CARD_HEAD.format(name=task_id), [SUBJECTS, *kinds],
+                                FINDING_SECTIONS[kind], f"{stamp} {text}", text)
+        return path, count, added
+    path = subject_file(root, subject, new) if other else attach(root, task_id, subject, new)[0]
+    count, added = add_line(path, f"# {subject} findings\n", kinds,
+                            FINDING_SECTIONS[kind], f"{stamp} {text} ({task_id})", text)
+    return path, count, added
+
+
+def read_findings(root: Path, task_id: str) -> tuple[str, int]:
+    """Everything a session on this card must read first, whole. Returns (text, findings)."""
+    card = card_findings(root, task_id)
+    top, base = root.resolve(), research_root(root)
+    subjects = card_subjects(card)
+    parts, count = [], 0
+    for path in [card.resolve(), *(base / s / "findings.md" for s in subjects)]:
+        body = path.read_text(encoding="utf-8-sig").rstrip() if path.is_file() else "(no findings yet)"
+        count += len(re.findall(r"(?m)^- \d{4}-\d{2}-\d{2} ", body))
+        parts.append(f"===== {path.relative_to(top).as_posix()} =====\n{body}")
+    tail = f"{count} finding(s) in {len(parts)} file(s)."
+    rest = subject_map(root, subjects)
+    if rest:
+        tail += ("\n\nSubject map - every other subject on file, [n] findings each. Read it against "
+                 "what this step\ntouches and list each match: "
+                 f"task_ops.py subject {task_id} <subject>\n" + rest)
+    return "\n\n".join([*parts, tail]), count
+
+
 def git(top: Path, *args: str, data: bytes | None = None, env: dict | None = None) -> bytes:
     done = subprocess.run(["git", *args], cwd=top, input=data, capture_output=True, env=env)
     if done.returncode:
@@ -552,7 +810,24 @@ def main(argv: list[str] | None = None) -> int:
     land = sub.add_parser("commit-card", help="commit these cards and only their board entries")
     land.add_argument("task_ids", nargs="+")
     land.add_argument("-m", "--message", required=True)
-    for each in (new, shift, shelve, free, land):
+    note = sub.add_parser("finding", help="add one dated line to a card's findings file")
+    note.add_argument("task_id")
+    note.add_argument("kind", choices=tuple(FINDING_SECTIONS))
+    note.add_argument("text", nargs="+", help="what, why, and where the evidence is")
+    note.add_argument("--subject",
+                      help="file it under this shared subject, e.g. techniques/ksampler-windowing")
+    note.add_argument("--other", action="store_true",
+                      help="the subject is another job's: file it there, do not list it on this card")
+    link = sub.add_parser("subject", help="list a shared subject on a card, so its sessions read it")
+    link.add_argument("task_id")
+    link.add_argument("subject")
+    for each in (note, link):
+        each.add_argument("--new", metavar="DESCRIPTION",
+                          help="start a subject nobody has yet: one line saying what it is")
+    show = sub.add_parser("findings", help="print the card's findings, its subjects, and the map")
+    show.add_argument("task_id")
+    atlas = sub.add_parser("subjects", help="print the map: every subject, what it is, its findings")
+    for each in (new, shift, shelve, free, land, note, link, show, atlas):
         each.add_argument("--root", default=argparse.SUPPRESS)
         each.add_argument("--actor", default=argparse.SUPPRESS)
 
@@ -574,6 +849,34 @@ def main(argv: list[str] | None = None) -> int:
             names = release(root, args.session, args.status)
             print(f"Released {len(names)} claim(s) as {args.status}"
                   + (": " + ", ".join(names) if names else ""))
+        elif args.command == "finding":
+            if args.other and not args.subject:
+                raise Failure("--other needs --subject: whose subject is it?")
+            path, count, added = finding(root, args.task_id, args.kind, " ".join(args.text),
+                                         args.subject, args.new, args.other)
+            print(f"{'Recorded in' if added else 'Already in'} "
+                  f"{path.relative_to(root).as_posix()} ({count} lines)")
+            if args.subject:
+                readers = [r for r in subject_readers(root, args.subject) if r != args.task_id]
+                print("Cards that read this subject at their next start: "
+                      + (", ".join(readers) or "none yet - a card lists it with `subject`"))
+            if count > FINDINGS_CAP:
+                print(f"Over {FINDINGS_CAP} lines: merge lines that say one thing and move "
+                      "raw run detail to the project's own docs, or it stops being read whole.")
+            return 0  # a note is not a board write; the board's state does not gate it
+        elif args.command == "subject":
+            path, added = attach(root, args.task_id, args.subject, args.new)
+            print(f"{args.task_id} {'now reads' if added else 'already reads'} "
+                  f"{path.relative_to(root).as_posix()}")
+            return 0
+        elif args.command in ("findings", "subjects"):
+            paths(root)
+            text = (read_findings(root, args.task_id)[0] if args.command == "findings"
+                    else subject_map(root) or f"No subjects yet. Start one with: finding ... "
+                                              f"--subject <subject> {NEW_HINT}")
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # a cp1252 console dies on it
+            print(text)
+            return 0
         elif args.command == "commit-card":
             commit = commit_card(root, args.task_ids, args.message)
             print(f"Committed {', '.join(args.task_ids)} as {commit[:10]}" if commit
@@ -621,6 +924,96 @@ def _selftest() -> None:
         second = create(root, "Second", "", "todo", "idea", "active", "bottom", "claude")
         assert second == "MPI-8"
         assert load(board_root / "board.json")["columns"]["todo"] == ["MPI-7", "MPI-8"]
+
+        # a finding lands under its own heading, dated, and is never written twice
+        notes, _, added = finding(root, task_id, "ruled-out", "crop 1.3  did not help - run S13")
+        assert added and notes == board_root / "tasks" / task_id / "research" / "findings.md"
+        assert finding(root, task_id, "trap", "system python has no cv2")[2]
+        assert finding(root, task_id, "ruled-out", "top_cut 0.15 same as 0.35 - run FIX35")[2]
+        assert not finding(root, task_id, "holds", "crop 1.3 did not help - run S13")[2]
+        body = notes.read_text(encoding="utf-8")
+        today = datetime.now().astimezone().date().isoformat()
+        assert body.startswith(f"# {task_id} findings\n"), body
+        at = {kind: body.index(f"## {name}") for kind, name in FINDING_SECTIONS.items()}
+        first, later = body.index("crop 1.3 did"), body.index("top_cut 0.15")
+        assert at["holds"] < at["ruled-out"] < first < later < at["inconclusive"], body
+        assert at["inconclusive"] < at["decided"] < at["trap"] < body.index("no cv2"), body
+        assert body.count(f"- {today} ") == 3 and body.endswith("no cv2\n"), body
+        # a file a person edited: CRLF kept, a lost heading comes back, nothing rewritten
+        notes.write_bytes(b"# mine\r\n\r\n## Ruled out\r\n- 2026-01-01 kept\r\n")
+        finding(root, task_id, "holds", "seed 42 is stable")
+        raw = notes.read_bytes()
+        assert raw.startswith(b"# mine\r\n\r\n## Ruled out\r\n- 2026-01-01 kept\r\n") and b"\n\n" not in raw
+        assert b"## Holds\r\n\r\n- " in raw and raw.endswith(b"## Traps\r\n"), raw
+        for bad in ((task_id, "holds", "  "), ("MPI-999", "holds", "x"), (task_id, "maybe", "x")):
+            try:
+                finding(root, *bad)
+                raise AssertionError(f"finding{bad} must be refused")
+            except Failure:
+                pass
+        assert main(["--root", str(root), "finding", task_id, "trap", "two", "words"]) == 0
+
+        # research is filed by subject: what one card works out, every card on it reads
+        research = root.resolve() / "docs" / "research"
+        ksampler, cuts = "windowing/ksampler-windowing", "windowing/forced-window-cuts"
+        (research / "windowing" / "ksampler-windowing").mkdir(parents=True)  # a bare folder
+        for blank in (None, "   "):
+            try:
+                finding(root, task_id, "holds", "x", subject=ksampler, new=blank)
+                raise AssertionError("a subject must be started with a description")
+            except Failure as exc:
+                assert "--new" in str(exc) and "none yet" in str(exc), exc
+        shared, _, added = finding(root, task_id, "inconclusive", "overlap 8 vs 16: no visible "
+                                   "difference on 2 clips - bench row 4", subject=ksampler,
+                                   new="our KSampler that  windows the upscale phase")
+        assert added and shared == research / "windowing" / "ksampler-windowing" / "findings.md"
+        body = shared.read_text(encoding="utf-8")
+        assert body.startswith(f"# {ksampler} findings\n\n> our KSampler that windows the upscale"), body
+        assert body.index("## Inconclusive") < body.index(f"bench row 4 ({task_id})"), body
+        assert card_subjects(notes) == [ksampler], notes.read_text(encoding="utf-8")
+        assert attach(root, second, ksampler) == (shared, True)  # on file now: no --new needed
+        assert attach(root, second, ksampler, "ignored, it has one") == (shared, False)
+        assert "ignored" not in shared.read_text(encoding="utf-8")
+        assert subject_readers(root, ksampler) == [task_id, second]
+        text, count = read_findings(root, second)
+        assert count == 1 and "overlap 8 vs 16" in text and "Subject map" not in text, text
+        assert f"===== docs/research/{ksampler}/findings.md =====" in text, text
+        # job A learns something about job B: filed under B's subject, A does not start reading it
+        finding(root, task_id, "ruled-out", "cutting on a scene change loses the tail - run C7",
+                subject=cuts, other=True, new="generate 2 s at a time when a run eats system RAM")
+        assert card_subjects(notes) == [ksampler]
+        # the map is what lets an agent tell two kinds of windowing apart
+        atlas = subject_map(root).splitlines()
+        assert atlas == [f"  {cuts} - generate 2 s at a time when a run eats system RAM [1]",
+                         f"  {ksampler} - our KSampler that windows the upscale phase [1]"], atlas
+        try:
+            finding(root, task_id, "holds", "x", subject="windowing/ksampler")
+            raise AssertionError("a near-miss name must be refused, with the map")
+        except Failure as exc:
+            assert atlas[1] in str(exc), exc
+        tail = read_findings(root, task_id)[0].rsplit("Subject map", 1)[1]
+        assert cuts in tail and ksampler not in tail, tail
+        assert not list(research.rglob("*.lock")), "a lock was left behind"
+        for bad in ("../x", "/abs", "a//b", "", "KSampler windowing"):
+            try:
+                subject_file(root, bad, "what it is")
+                raise AssertionError(f"subject {bad!r} must be refused")
+            except Failure:
+                pass
+        # a project that keeps its research elsewhere says so in its profile
+        profile = board_root / "project-profile.md"
+        profile.write_text("---\nmode: x\nresearch_root: notes/found\n---\n# P\n", encoding="utf-8")
+        assert research_root(root) == root.resolve() / "notes" / "found"
+        profile.write_text("---\nresearch_root: ../elsewhere\n---\n", encoding="utf-8")
+        try:
+            research_root(root)
+            raise AssertionError("a research_root outside the project must be refused")
+        except Failure:
+            pass
+        profile.unlink()
+        assert main(["--root", str(root), "subject", second, cuts]) == 0
+        assert main(["--root", str(root), "findings", second]) == 0
+        assert main(["--root", str(root), "subjects"]) == 0
 
         # a card created straight into doing is valid on arrival
         third = create(root, "Third", "", "doing", None, "active", "top", "claude")

@@ -20,27 +20,21 @@ sub-file only when its line applies:
   another writer's claim or pending state on a file you need -> read
   `<here>/peers.md`.
 
-Recipes (read the one you call): `beginImplementation`, `moveTask`,
-`writeTask`, `appendEvent` in
-`${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/task-board-ops/implement.md`;
-`findBoard`/`findTask` in `${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/task-board-ops/read.md`;
-checklist shape in `${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/plan-ops/derive.md`;
-sessions and claims in `${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/coordination-ops/lifecycle.md`,
+Recipes (read the one you call): `beginImplementation`, `moveTask`, `writeTask`, `appendEvent` in
+`${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/task-board-ops/implement.md`; `findBoard`/`findTask` in
+`${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/task-board-ops/read.md`; checklist shape in
+`${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/plan-ops/derive.md`; sessions and claims in `${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/coordination-ops/lifecycle.md`,
 their status values in `${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/coordination-ops/statuses.md`.
 
 ## Card contract
 
-These are the only legal values. Do not copy them from other cards on the
-board; other cards may be wrong.
+These are the only legal values. Do not copy them from other cards on the board; other cards may be wrong.
 
 - `column`: `todo` | `doing` | `done`
 - `maturity`:
   - `todo`: `idea` | `planned` | `research` | `needs-decision` | `blocked` | `deferred`
   - `doing`: `in-progress` | `validating`
   - `done`: `complete` | `rejected`
-- Coherence: `todo` -> `idea`, `planned`, `research`, `needs-decision`,
-  `blocked`, or `deferred`; `doing` -> `in-progress` or `validating`;
-  `done` -> `complete` or `rejected`
 
 `research` needs investigation first; `needs-decision` waits on a decision;
 `blocked` waits on another card or outside dependency; `deferred` is
@@ -72,9 +66,16 @@ is the default and needs no approval.
   --title "..." --column todo`. Never hand-write a `task.json`; half of one is
   invisible.
 
-First extend an open `todo`/`doing` card already covering the same system.
-Several cards on one system is the failure this prevents; an umbrella
-afterwards is a repair, not the goal.
+First extend an open `todo`/`doing` card already covering the same system. Several cards
+on one system is the failure this prevents; an umbrella afterwards is a repair, not the goal.
+
+## Findings
+
+`tasks/<id>/research/findings.md` is what the card has learned, plus the SUBJECTS it draws on. Research is filed by subject, not by card. A subject is a folder in the project's research tree, of two sorts: the job's OWN (its flow, its model: `flows/lipsync`), and under `techniques/` each technique it uses, named for what it IS (`techniques/ksampler-windowing`, `techniques/forced-window-cuts`, `techniques/reference-pruning`). What is true of a technique is filed under the technique, never left inside one flow's folder: the other jobs that use it look there, not in your flow. Every card that lists a subject reads its findings, so what one session works out reaches the others with nobody relaying it. A handoff is replaced by the next one; these files are not. Read ALL of it at Start, never a tail - `python "${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/scripts/task_ops.py" findings <id>` prints the card's file, every subject it lists, then the MAP: every other subject with one line saying what it is. Read the map against what this step touches, list each match (`... subject <id> <subject>`) and read it; do that again when the work moves to a technique not listed yet. Nothing under `## Ruled out` is tried again unless the brief says what is different this time. Every attempt leaves one line BEFORE its gate block prints - a failed one above all, because a failure nobody wrote down gets run again:
+`python "${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/scripts/task_ops.py" finding <id> holds|ruled-out|inconclusive|decided|trap "<what - why - where the evidence is>" [--subject <subject> [--other]]`
+`holds` = tried and it worked, or proved true; `ruled-out` = tried and failed; `inconclusive` = tried, no clear answer - say what would settle it; `decided` = the user's call, in their words (a reversal strikes the old line); `trap` = a tool or environment gotcha.
+`--subject` on most findings: the technique when the line is about a technique, the job's own folder when it is only about this flow or model; without it the line stays on this card. No subject fits -> start one with `--new "<one line: what it is, and what tells it from its neighbours>"`. Learned something about ANOTHER job's subject -> `--subject <theirs> --other`: their sessions read it and this card does not start reading their file.
+Progress is not a finding: that is `## Current State`. Format and limits: `${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/task-board-ops/findings.md`.
 
 ## Start
 
@@ -88,14 +89,13 @@ None -> ask `Which MPI plan or handoff should I continue from? Please paste the 
 1. The handoff's `task_card.id`, `plan.file`, and workspace links are the
    route; set its `status` to `accepted` so a later bare `continue` in this tab
    does not resume it again. Do not enumerate other tasks or done cards unless those pointers are missing, contradictory, or blocked.
-2. Read `.agents/mpi-kanban/project-profile.md` and
-   `project-knowledge-index.md` if present; load only the topic block matching
-   the plan.
+2. Read `.agents/mpi-kanban/project-profile.md` and `project-knowledge-index.md`
+   if present; load only the topic block matching the plan.
 3. Read `lifecycle.md`, call `ensureStateRoot()`, and read `state/index.json`
    for blockers only. Register or renew an `implementer` session and create or
    attach a task coordination record for the card and plan.
 4. Read the plan; find the card (handoff id, direct id, linked plan, or
-   required attention in `doing`).
+   required attention in `doing`); read its findings and its subjects' (`## Findings`).
 5. Check the workspace with small commands (`git status`, targeted reads).
 6. Orient: done, pending, changed, obsolete, blocked? Other ready cards (`todo`,
    `planned`, a `plan.md`, no required attention) are never spawned unasked; Heads-up:
@@ -113,6 +113,7 @@ implementing.
 Next: <one plain sentence: what I will do>
 How: <one or two plain sentences: the approach>
 Risk: <what could go wrong, or "none">
+Known: <n> findings read (<card, subjects>); <the one that shapes this step, or "none bear on it">   (only when there are any)
 Heads-up: <plan drift, a peer holding a needed file, an open message, other ready cards>   (only when one exists)
 ```
 
@@ -146,11 +147,11 @@ Questions that can wait go in the close-out's "Your call" line.
 ## Post-implementation gate
 
 Mode: `**Verify mode:**` in `## Verification` (a phase's own value wins);
-absent -> `auto`. Print the matching block as-is, nothing around it. Line 1 is
-word for word `Nothing breaking` (only when this step's check ran and passed),
-`Not checked: <why>`, or `BREAKS USERS: <what>` - never a paraphrase. Add
-`Changed from the brief:`, `Left before close:`, `Your call:`, or `Spent:` only
-when they apply.
+absent -> `auto`. First record the attempt's finding (`## Findings`) - before A, B and C
+alike. Then print the matching block as-is, nothing around it. Line 1 is word for word
+`Nothing breaking` (only when this step's check ran and passed), `Not checked: <why>`, or
+`BREAKS USERS: <what>` - never a paraphrase. Add `Changed from the brief:`,
+`Left before close:`, `Your call:`, or `Spent:` only when they apply.
 
 **A. `auto`, passed -> no stop.** Run `## After verified work`, then go on.
 
@@ -186,9 +187,8 @@ After A, or "1" after B.
 1. Remove temporary logs.
 2. Update the plan - the running notes `mpi-handoff` reads instead of
    reconstructing; stale costs ten minutes. A few lines: `## Completed`,
-   `## Remaining Work`, `## Current State` (where it stands, the one next
-   action, any non-obvious gotcha - enough for a zero-memory session), and
-   `## Plan Drift` when reality diverged.
+   `## Remaining Work`, `## Current State` (where it stands and the one next action - enough
+   for a zero-memory session; a gotcha is a `trap` finding), `## Plan Drift` when reality diverged.
 3. Complete or release claims (`complete`, `needs_review`,
    `needs_verification`, `needs_integration`, `verified`, `released`) and
    update the coordination task. Released ownership is not commit ownership.

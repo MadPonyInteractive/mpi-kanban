@@ -5,15 +5,16 @@ Usage:
     python validate_board.py [project-root] [--fix]
     python validate_board.py --selftest
 
-`--fix` repairs three things. First, orphaned task folders - a `tasks/<id>/` with
+`--fix` repairs four things. First, orphaned task folders - a `tasks/<id>/` with
 a `task.json` that no `board.json` column lists, the residue of a card create
 that stopped halfway - by listing the id in the column its own card names and
 appending the missing `task.created` event. Second, a file claim carrying
 `handoff_ready`, which is set to `complete` - the status the handoff recipe
-that wrote it meant. Third, the five derived arrays of `state/index.json`,
-rebuilt from the status of each record on disk. Nothing else is auto-repaired:
-all three are restatements of facts already written down, never a judgement
-call.
+that wrote it meant. Third, an open handoff that does not list its card's
+`research/findings.md` to read first, which gets that path put first. Fourth,
+the five derived arrays of `state/index.json`, rebuilt from the status of each
+record on disk. Nothing else is auto-repaired: all four are restatements of
+facts already written down, never a judgement call.
 
 `project-root` defaults to the current directory. The board is expected at
 `<project-root>/.agents/mpi-kanban/board.json`; a project with no board is not
@@ -78,6 +79,13 @@ INDEX_ARRAYS = {
     "open_messages": ("messages", {"open", "acknowledged", "replied"}),
     "active_handoffs": ("handoffs", {"open", "accepted"}),
 }
+# The one file per card that outlives a handoff. `task_ops.py finding` writes
+# it; each kind is a heading. A handoff is replaced by the next one, and on
+# Cubric-Vision's 719 handoffs only 17% of what one carried was still in the
+# next (MPI-54, 2026-12-05), so what a card has learned cannot live in one.
+FINDINGS_FILE = "research/findings.md"
+FINDING_SECTIONS = {"holds": "Holds", "ruled-out": "Ruled out", "inconclusive": "Inconclusive",
+                    "decided": "Decided", "trap": "Traps"}
 
 
 def now() -> str:
@@ -344,6 +352,9 @@ def validate_board(root: Path) -> list[str]:
             validate_state_index(errors, board_root, state)
 
     validate_file_claims(errors, board_root)
+    for path, _, rel in handoffs_missing_findings(board_root):
+        errors.append(f".agents/mpi-kanban/state/handoffs/{path.name} is open but does not "
+                      f"list {rel} in context.files_to_read_first; --fix adds it")
 
     return errors
 
@@ -584,6 +595,51 @@ def repair_claim_statuses(root: Path) -> list[str]:
     return repaired
 
 
+def handoffs_missing_findings(board_root: Path) -> list[tuple[Path, dict, str]]:
+    """Open handoffs whose card has a findings file they do not send the reader to.
+
+    `mpi-continue` reads the findings file whatever the handoff says, so this is
+    the second lock, not the first: it catches a handoff written by a skill
+    older than MPI-54, and one where the prose step was skipped. Only `open`
+    ones - an accepted handoff has already been read.
+    """
+    found: list[tuple[Path, dict, str]] = []
+    directory = board_root / "state" / "handoffs"
+    for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
+        record = load_json([], path, path.name)
+        if not isinstance(record, dict) or record.get("status") != "open":
+            continue
+        card = record.get("task_card")
+        task_id = card.get("id") if isinstance(card, dict) else None
+        if not isinstance(task_id, str) or not TASK_ID.match(task_id):
+            continue
+        if not (board_root / "tasks" / task_id / FINDINGS_FILE).is_file():
+            continue
+        rel = f".agents/mpi-kanban/tasks/{task_id}/{FINDINGS_FILE}"
+        context = record.get("context")
+        listed = context.get("files_to_read_first") if isinstance(context, dict) else None
+        if isinstance(listed, list) and any(
+                isinstance(value, str) and rel in value.replace("\\", "/") for value in listed):
+            continue
+        found.append((path, record, rel))
+    return found
+
+
+def repair_handoff_findings(root: Path) -> list[str]:
+    """Put the card's findings file first in an open handoff's read-first list."""
+    repaired: list[str] = []
+    for path, record, rel in handoffs_missing_findings(root / ".agents" / "mpi-kanban"):
+        context = record.get("context")
+        if not isinstance(context, dict):
+            context = record["context"] = {}
+        listed = context.get("files_to_read_first")
+        context["files_to_read_first"] = [rel] + (listed if isinstance(listed, list) else [])
+        newline, indent = style(path)
+        write_json(path, record, newline, indent)
+        repaired.append(f"state/handoffs/{path.name}: findings file added to files_to_read_first")
+    return repaired
+
+
 def repair_state_index(root: Path) -> list[str]:
     """Rewrite the five derived index arrays from the records on disk.
 
@@ -697,6 +753,26 @@ def selftest() -> None:
 
         # an index whose arrays are already right is not rewritten at all
         assert repair_state_index(root) == []
+
+        # an open handoff must send its reader to the card's findings file
+        findings = board_root / "tasks" / "MPI-1" / FINDINGS_FILE
+        findings.parent.mkdir(parents=True)
+        findings.write_text("# MPI-1 findings\n", encoding="utf-8")
+        rel = ".agents/mpi-kanban/tasks/MPI-1/research/findings.md"
+        card = {"id": "MPI-1"}
+        record("handoffs", "blind", {"status": "open", "task_card": card,
+                                     "context": {"files_to_read_first": ["docs/a.md"]}})
+        record("handoffs", "read", {"status": "accepted", "task_card": card})
+        record("handoffs", "points", {"status": "open", "task_card": card, "context": {
+            "files_to_read_first": [rel.replace("/", "\\") + " (all of it)"]}})
+        record("handoffs", "other", {"status": "open", "task_card": {"id": "MPI-2"}})
+        blind = [e for e in validate_board(root) if "files_to_read_first" in e]
+        assert len(blind) == 1 and "blind.json" in blind[0], blind
+        assert len(repair_handoff_findings(root)) == 1
+        fixed = json.loads((state_root / "handoffs" / "blind.json").read_text(encoding="utf-8"))
+        assert fixed["context"]["files_to_read_first"] == [rel, "docs/a.md"], fixed
+        assert repair_handoff_findings(root) == [], "a second --fix must be a no-op"
+        assert not any("files_to_read_first" in e for e in validate_board(root))
     print("validate_board selftest: OK")
 
 
@@ -705,7 +781,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("project_root", nargs="?", default=".")
     parser.add_argument("--fix", action="store_true",
                         help="list orphaned task folders back on the board, set handoff_ready "
-                             "file claims to complete, reconcile state/index.json, then validate")
+                             "file claims to complete, point open handoffs at their card's "
+                             "findings file, reconcile state/index.json, then validate")
     parser.add_argument("--selftest", action="store_true", help="run the built-in checks and exit")
     args = parser.parse_args(argv[1:])
     if args.selftest:
@@ -716,7 +793,8 @@ def main(argv: list[str]) -> int:
         print(f"not a directory: {root}", file=sys.stderr)
         return 2
     if args.fix:
-        repaired = repair_orphans(root) + repair_claim_statuses(root) + repair_state_index(root)
+        repaired = (repair_orphans(root) + repair_claim_statuses(root)
+                    + repair_handoff_findings(root) + repair_state_index(root))
         for line in repaired or ["nothing to repair"]:
             print(line)
     board_errors = validate_board(root)

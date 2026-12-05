@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Sessions now keep what they learn, and share it by subject.** A finding
+  is one dated line under `## Holds`, `## Ruled out`, `## Inconclusive`,
+  `## Decided`, or `## Traps`, added with
+  `task_ops.py finding <id> holds|ruled-out|inconclusive|decided|trap "<what - why - evidence>" --subject <subject>`
+  and never rewritten. It lands in `docs/research/<subject>/findings.md` (or
+  the profile's `research_root`), and every card that lists the subject reads
+  it at its next start, so what one session works out reaches the others
+  without the user relaying it. A subject is a folder in the research tree:
+  the job's own (its flow or model) and, under `techniques/`, each technique
+  it uses (`techniques/ksampler-windowing`, `techniques/reference-pruning`), so
+  what is learned about a technique is filed once instead of inside each flow
+  that uses it. A subject is started with one line saying what it is, and
+  `task_ops.py subjects` prints the map of them so an agent can recognise that
+  its work is already known ground. An unknown subject name is refused with
+  the map, so a near-miss cannot fork one technique into two folders. `--other` files a finding under another job's
+  subject without the writing card starting to read that file. Without
+  `--subject` the line stays in the card's own `research/findings.md`, which
+  also lists the card's subjects. A decision that is reversed is struck, not
+  deleted, so work built on the old call shows as stale. `mpi-continue` reads
+  the card's file and its subjects before its brief (`task_ops.py findings <id>`),
+  shows that on a new `Known:` brief line, and records one line after every
+  attempt, a failed one included. `mpi-handoff` tops the files up and lists the
+  card's file first to read. `mpi-end-session` re-files card-only findings
+  under their subject. Until now a lesson lived only in the handoff, and each handoff is
+  written fresh: across 719 handoffs on one real board, only 17% of the
+  decisions and constraints in one handoff were still in the next, and 68
+  lessons on 20 cards were dropped for three or more handoffs and then written
+  again.
+- **`validate_board.py` checks that an open handoff points at its card's
+  findings file**, and `--fix` adds the path. The session-start report shows it
+  like any other board problem.
+
+### Changed
+
+- **`mpi-handoff` no longer suggests three constraints.** The line "three
+  constraints it would rediscover beat fifteen it knows" was read as a limit:
+  608 of those 719 handoffs carry exactly three. `context` is now for the next
+  step only, with no fixed size, and a lasting lesson goes in the findings
+  file.
+- **A failed step is written down.** `mpi-continue` updated its notes only
+  after a verified step, so a failed attempt was recorded nowhere unless the
+  agent chose to.
+
 ## [1.10.2] - 2026-12-01
 
 ### Added

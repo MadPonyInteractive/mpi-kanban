@@ -76,9 +76,8 @@ apply on a yes in a follow-up commit. Broader drift -> recommend
 
 ## 3. Knowledge healing (do NOT skip)
 
-The routing system (CLAUDE.md -> folder README -> subsystem doc) only stays
-trustworthy if every agent that hits a gap repairs it. Replay THIS session -
-did any of these happen?
+The routing system (CLAUDE.md -> folder README -> subsystem doc) only stays trustworthy
+if every agent that hits a gap repairs it. Replay THIS session - did any of these happen?
 
 - **Dead or wrong pointer** - a doc/rule/memory/skill named a file, section,
   function, or flag that no longer exists, or lives elsewhere.
@@ -89,21 +88,22 @@ did any of these happen?
 - **Skill friction** - a skill or playbook step failed, was ambiguous, or
   needed improvisation.
 - **Memory drift** - an entry contradicted reality or duplicated the docs.
+- **Card findings** - a line in the card's `research/findings.md` that another card could
+  use is still card-only: re-file it with `task_ops.py finding ... --subject <subject>`.
 
 Heal at the source: the ONE doc the project's map routes to, never a catch-all
-dump file. Mechanical heals (dead pointers, broken links, stale references,
-memory corrections, MEMORY.md index drift) -> fix directly. Substantive ones
-(new rule text, doc additions, router rows, skill edits) -> one `Your call:`
+dump file. Mechanical heals (dead pointers, broken links, stale references, memory corrections,
+MEMORY.md index drift, a card finding re-filed under its subject) -> fix directly.
+Substantive ones (new rule text, router rows, skill edits, other doc additions) -> one `Your call:`
 line per file, current vs. proposed. **Never edit the pack itself**: files
 under the installed plugin root are not project files; record the change as a
 memory note or a card. Never invent a gap to have something to heal.
 
 ## 4. Memory
 
-Per `~/.claude/CLAUDE.md`: write anything worth keeping to the project memory
-directory or `~/.claude/memory/`, with one dated line in the `MEMORY.md` index.
-Changing an existing entry is a `Your call:` line, current vs. proposed, with
-the agent's pick; nothing edited before a yes.
+Per `~/.claude/CLAUDE.md`: write anything worth keeping to the project memory directory or
+`~/.claude/memory/`, with one dated line in the `MEMORY.md` index. Changing an existing entry
+is a `Your call:` line, current vs. proposed, with the agent's pick; nothing edited before a yes.
 
 ## 5. Board check
 

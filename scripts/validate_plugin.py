@@ -233,6 +233,7 @@ def validate_mpi_lib_present() -> None:
         "task-board-ops/mutate.md",
         "task-board-ops/migrate.md",
         "task-board-ops/validate.md",
+        "task-board-ops/findings.md",
         "project-knowledge/indexing.md",
         "scripts/validate_board.py",
         "scripts/task_ops.py",
@@ -400,7 +401,11 @@ def validate_maturity_contract_docs() -> None:
 
 
 REPORT_BREAKER = re.compile(r"BREAKS USERS.{0,80}?Nothing breaking", re.DOTALL)
-REPORT_BRIEF_LABELS = (["Next", "How", "Risk"], ["Next", "How", "Risk", "Heads-up"])
+# `Known` is the proof the card's findings were read before the brief (MPI-54).
+REPORT_BRIEF_LABELS = tuple(
+    ["Next", "How", "Risk", *known, *heads_up]
+    for known in ([], ["Known"]) for heads_up in ([], ["Heads-up"])
+)
 REPORT_PASTE_BLOCK = re.compile(
     r"```text\n(?:Name this tab[^\n]*\n)?"
     r"Read \.agents/mpi-kanban/state/handoffs/<uuid>\.json[^\n]*\n"
@@ -437,7 +442,7 @@ def validate_report_contract() -> None:
         briefs = [block for block in blocks if block.startswith("Next:")]
         labels = [line.split(":", 1)[0] for line in briefs[0].splitlines()] if len(briefs) == 1 else None
         if labels not in REPORT_BRIEF_LABELS:
-            fail("skills/mpi-continue/SKILL.md: the brief must be one ```text block of exactly Next/How/Risk (+ optional Heads-up)")
+            fail("skills/mpi-continue/SKILL.md: the brief must be one ```text block of exactly Next/How/Risk (+ optional Known, Heads-up)")
 
     # A link or a path alone is never the handoff; the fence is what gives the
     # paste block a copy button.
@@ -448,6 +453,55 @@ def validate_report_contract() -> None:
     for name in ("mpi-continue", "mpi-execute-parallel"):
         if name in texts and REPORT_MONEY_RULE not in " ".join(texts[name].split()):
             fail(f"skills/{name}/SKILL.md: the money stop (price and runs first, yes capped) is missing")
+
+
+def validate_findings_contract() -> None:
+    """MPI-54. What a card has learned lives in one file every session reads.
+
+    The write command and the read step are INLINE in the skills that run them,
+    for the reason the enums are: behind a pointer the step is skipped. Measured
+    before this existed, 608 of 719 real handoffs carried exactly three
+    constraints, because one sentence here said three beat fifteen.
+    """
+    rel = board_rules.FINDINGS_FILE
+    command = f'task_ops.py" finding <id> {"|".join(board_rules.FINDING_SECTIONS)} '
+    texts = {}
+    for name in ("mpi-continue", "mpi-handoff", "mpi-end-session"):
+        path = ROOT / "skills" / name / "SKILL.md"
+        texts[name] = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
+        if rel not in texts[name]:
+            fail(f"skills/{name}/SKILL.md: no longer names the card's {rel}")
+    for name in ("mpi-continue", "mpi-handoff"):
+        if command not in texts[name]:
+            fail(f"skills/{name}/SKILL.md: the inline `{command.strip()}` command is missing "
+                 "or lists different kinds than validate_board.FINDING_SECTIONS")
+    lib_doc = ROOT / "skills" / "mpi-lib" / "task-board-ops" / "findings.md"
+    lib_text = lib_doc.read_text(encoding="utf-8", errors="ignore") if lib_doc.exists() else ""
+    for kind, heading in board_rules.FINDING_SECTIONS.items():
+        if f"`## {heading}` | `{kind}`" not in lib_text:
+            fail(f"skills/mpi-lib/task-board-ops/findings.md: no table row for `{kind}`")
+    flat = " ".join(texts["mpi-continue"].split())
+    if "Read ALL of it at Start" not in flat or "BEFORE its gate block prints" not in flat:
+        fail("skills/mpi-continue/SKILL.md: lost the read-all-at-Start or the "
+             "record-before-the-gate rule for findings")
+    # Filed by subject, not by card: one session's result has to reach the
+    # other cards on that subject without the user relaying it between tabs.
+    if 'task_ops.py" findings <id>' not in texts["mpi-continue"]:
+        fail("skills/mpi-continue/SKILL.md: the `findings <id>` read (card + its subjects) is missing")
+    for name in ("mpi-continue", "mpi-handoff"):
+        if "[--subject <subject> [--other]]" not in texts[name]:
+            fail(f"skills/{name}/SKILL.md: the finding command lost `--subject` / `--other`")
+    # A subject is a technique an agent has to RECOGNISE its work in: the map
+    # read at Start, and a description on every subject that is started.
+    if "Read the map against what this step touches" not in flat or '`--new "<one line:' not in flat:
+        fail("skills/mpi-continue/SKILL.md: lost the read-the-map step or the "
+             "`--new \"<one line: ...>\"` description for a new subject")
+    handoff = texts["mpi-handoff"]
+    if f'"files_to_read_first": [".agents/mpi-kanban/tasks/<id>/{rel}"' not in handoff:
+        fail("skills/mpi-handoff/SKILL.md: the handoff template must list the findings file first")
+    if re.search(r"\bthree constraints\b", handoff):
+        fail("skills/mpi-handoff/SKILL.md: a fixed number of constraints is back; agents "
+             "read it as a cap and the fourth lesson is dropped")
 
 
 def validate_task_board_tree() -> None:
@@ -754,6 +808,7 @@ def main() -> int:
     validate_task_board_templates()
     validate_maturity_contract_docs()
     validate_report_contract()
+    validate_findings_contract()
     validate_task_board_tree()
     validate_boot_docs()
     validate_coordination_messages()
