@@ -40,6 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`validate_board.py` checks that an open handoff points at its card's
   findings file**, and `--fix` adds the path. The session-start report shows it
   like any other board problem.
+- **Findings writes are locked, replace the file in one step, and wait out a
+  file another program is holding.** Several sessions writing one subject is
+  the normal case. The first run on a real research tree (366 writes into 33
+  technique folders) lost one write to a file a scanner or a peer's `git add`
+  held for a moment; that is now retried for two seconds and, past that, is a
+  plain "run it again" error instead of a traceback.
+- **`finding --date YYYY-MM-DD`** dates a line distilled from older notes or an
+  old handoff by the day it was learned.
 
 ### Changed
 

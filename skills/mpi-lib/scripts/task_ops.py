@@ -33,13 +33,15 @@ Usage:
     python task_ops.py finding MPI-42 holds|ruled-out|inconclusive|decided|trap
                              "what - why - evidence"
                              [--subject techniques/ksampler-windowing [--other] [--new "what it is"]]
+                             [--date YYYY-MM-DD]
     python task_ops.py subject MPI-42 techniques/ksampler-windowing [--new "what it is"]
     python task_ops.py findings MPI-42
     python task_ops.py subjects
 
 `finding` adds one dated line to `tasks/<id>/research/findings.md`, the file
 every session on the card reads before it tries anything. It creates the file
-on first use and never rewrites a line already there. With `--subject` the line
+on first use and never rewrites a line already there. `--date` is for a line
+distilled from older notes: the day it was learned. With `--subject` the line
 goes to `<research_root>/<subject>/findings.md` instead - shared by every card
 that lists the subject - and the subject is listed on this card; `--other`
 files it without listing it, for a finding about someone else's job.
@@ -441,41 +443,78 @@ def subject_file(root: Path, subject: str, new: str | None) -> Path:
         raise Failure(f"no subject {subject!r} yet. Subjects on file:\n"
                       f"{subject_map(root) or '  none yet'}\n"
                       f"Use one of those, or start this one with {NEW_HINT}")
-    path.parent.mkdir(parents=True, exist_ok=True)
     head = SUBJECT_HEAD.format(name=subject, about=" ".join(new.split()))
-    try:
-        with open(path, "x", encoding="utf-8", newline="\n") as handle:
-            handle.write(head + "".join(f"\n## {name}\n" for name in FINDING_SECTIONS.values()))
-    except FileExistsError:
-        pass  # another session started it in the same moment; theirs stands
+    with locked(path):  # two sessions starting it in the same moment: the first one's stands
+        if not path.is_file():
+            put(path, head + "".join(f"\n## {name}\n" for name in FINDING_SECTIONS.values()))
     return path
+
+
+def steady(call, *args):
+    """A file call, waiting out a Windows sharing violation.
+
+    A scanner, a watcher or a peer's `git add` holds a file for a moment and the
+    call fails with PermissionError. The first run on a real tree lost 1 write
+    in 366 to that, as a traceback (MPI-1770). Two seconds, then it is an error.
+    """
+    for attempt in range(40):
+        try:
+            return call(*args)
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.05)
+
+
+def put(path: Path, text: str) -> None:
+    """Replace the file in one step, so an unlocked reader never sees it half-written."""
+    spare = path.with_name(path.name + ".new")
+    steady(spare.write_bytes, text.encode("utf-8"))
+    steady(os.replace, spare, path)
+
+
+class locked:
+    """Hold `<file>.lock` while a findings file is read and rewritten.
+
+    Several sessions writing one subject is the normal case: an unlocked
+    read-modify-write drops a line silently, which is the very loss these files
+    exist to stop. A lock older than 30 s had its writer die.
+    """
+
+    def __init__(self, path: Path):
+        self.path, self.lock = path, path.with_name(path.name + ".lock")
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(700):  # longer than the 30 s a dead writer's lock stands
+            try:
+                os.close(os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                return self
+            except (FileExistsError, PermissionError):
+                try:
+                    if time.time() - self.lock.stat().st_mtime > 30:
+                        self.lock.unlink()
+                except OSError:
+                    pass
+                time.sleep(0.05)
+        raise Failure(f"{self.lock} is held by another writer; try again")
+
+    def __exit__(self, kind, exc, trace):
+        try:
+            steady(os.unlink, self.lock)
+        except OSError:
+            pass  # still held by someone else's handle: it is stolen as stale after 30 s
+        if isinstance(exc, OSError):
+            raise Failure(f"could not write {self.path}: {exc}. Nothing was recorded; "
+                          "run the command again") from exc
+        return False
 
 
 def add_line(path: Path, head: str, headings: list[str], heading: str, entry: str,
              needle: str | None = None) -> tuple[int, bool]:
-    """Put `- entry` at the end of `## heading`. Returns (lines, added).
-
-    Locked, because several sessions writing one subject is the normal case: an
-    unlocked read-modify-write drops a line silently, which is the very loss
-    this file exists to stop. A lock older than 30 s had its writer die.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock = path.with_name(path.name + ".lock")
-    for _ in range(200):
-        try:
-            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            break
-        except (FileExistsError, PermissionError):
-            try:
-                if time.time() - lock.stat().st_mtime > 30:
-                    lock.unlink()
-            except OSError:
-                pass
-            time.sleep(0.05)
-    else:
-        raise Failure(f"{lock} is held by another writer; try again")
-    try:
-        raw = path.read_bytes().decode("utf-8-sig") if path.is_file() else head
+    """Put `- entry` at the end of `## heading`, under the file's lock. Returns (lines, added)."""
+    with locked(path):
+        raw = steady(path.read_bytes).decode("utf-8-sig") if path.is_file() else head
         newline = "\r\n" if "\r\n" in raw else "\n"
         lines = raw.splitlines()
         if any(needle in line for line in lines) if needle else f"- {entry}" in lines:
@@ -489,10 +528,8 @@ def add_line(path: Path, head: str, headings: list[str], heading: str, entry: st
         while end > start + 1 and not lines[end - 1].strip():
             end -= 1  # after the section's last line, before the blank that closes it
         lines[end:end] = [f"- {entry}"] if end > start + 1 else ["", f"- {entry}"]
-        path.write_bytes((newline.join(lines) + newline).encode("utf-8"))
+        put(path, newline.join(lines) + newline)
         return len(lines), True
-    finally:
-        lock.unlink(missing_ok=True)
 
 
 def card_findings(root: Path, task_id: str) -> Path:
@@ -537,7 +574,8 @@ def subject_readers(root: Path, subject: str) -> list[str]:
 
 
 def finding(root: Path, task_id: str, kind: str, text: str, subject: str | None = None,
-            new: str | None = None, other: bool = False) -> tuple[Path, int, bool]:
+            new: str | None = None, other: bool = False,
+            when: str | None = None) -> tuple[Path, int, bool]:
     """Add one dated line to a findings file. Returns (path, lines, added).
 
     A handoff is written fresh and replaced by the next one, so a lesson only a
@@ -550,6 +588,7 @@ def finding(root: Path, task_id: str, kind: str, text: str, subject: str | None 
     card, and the subject is listed on the card. Without, it stays on the card.
     `other` is the session on job A that learns something about job B: the line
     is filed under B's subject and A's card does not start reading B's file.
+    `when` dates a line distilled from older notes by the day it was learned.
     """
     path = card_findings(root, task_id)
     if kind not in FINDING_SECTIONS:
@@ -557,7 +596,13 @@ def finding(root: Path, task_id: str, kind: str, text: str, subject: str | None 
     text = " ".join(text.split())
     if not text:
         raise Failure("a finding needs text: what, why, and where the evidence is")
-    stamp = datetime.now().astimezone().date().isoformat()
+    today = datetime.now().astimezone().date()
+    try:
+        stamp = (datetime.strptime(when, "%Y-%m-%d").date() if when else today).isoformat()
+    except ValueError:
+        raise Failure(f"--date is the day it was learned, as YYYY-MM-DD, not {when!r}") from None
+    if stamp > today.isoformat():
+        raise Failure(f"--date {stamp} is in the future")
     kinds = list(FINDING_SECTIONS.values())
     if subject is None:
         count, added = add_line(path, CARD_HEAD.format(name=task_id), [SUBJECTS, *kinds],
@@ -576,7 +621,8 @@ def read_findings(root: Path, task_id: str) -> tuple[str, int]:
     subjects = card_subjects(card)
     parts, count = [], 0
     for path in [card.resolve(), *(base / s / "findings.md" for s in subjects)]:
-        body = path.read_text(encoding="utf-8-sig").rstrip() if path.is_file() else "(no findings yet)"
+        body = (steady(path.read_text, "utf-8-sig").rstrip() if path.is_file()
+                else "(no findings yet)")
         count += len(re.findall(r"(?m)^- \d{4}-\d{2}-\d{2} ", body))
         parts.append(f"===== {path.relative_to(top).as_posix()} =====\n{body}")
     tail = f"{count} finding(s) in {len(parts)} file(s)."
@@ -816,6 +862,9 @@ def main(argv: list[str] | None = None) -> int:
     note.add_argument("text", nargs="+", help="what, why, and where the evidence is")
     note.add_argument("--subject",
                       help="file it under this shared subject, e.g. techniques/ksampler-windowing")
+    note.add_argument("--date", metavar="YYYY-MM-DD",
+                      help="the day it was learned, for a line distilled from older notes "
+                           "(default: today)")
     note.add_argument("--other", action="store_true",
                       help="the subject is another job's: file it there, do not list it on this card")
     link = sub.add_parser("subject", help="list a shared subject on a card, so its sessions read it")
@@ -853,12 +902,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.other and not args.subject:
                 raise Failure("--other needs --subject: whose subject is it?")
             path, count, added = finding(root, args.task_id, args.kind, " ".join(args.text),
-                                         args.subject, args.new, args.other)
+                                         args.subject, args.new, args.other, args.date)
             print(f"{'Recorded in' if added else 'Already in'} "
                   f"{path.relative_to(root).as_posix()} ({count} lines)")
             if args.subject:
                 readers = [r for r in subject_readers(root, args.subject) if r != args.task_id]
-                print("Cards that read this subject at their next start: "
+                print("Other cards that read this subject at their next start: "
                       + (", ".join(readers) or "none yet - a card lists it with `subject`"))
             if count > FINDINGS_CAP:
                 print(f"Over {FINDINGS_CAP} lines: merge lines that say one thing and move "
@@ -993,13 +1042,40 @@ def _selftest() -> None:
             assert atlas[1] in str(exc), exc
         tail = read_findings(root, task_id)[0].rsplit("Subject map", 1)[1]
         assert cuts in tail and ksampler not in tail, tail
-        assert not list(research.rglob("*.lock")), "a lock was left behind"
         for bad in ("../x", "/abs", "a//b", "", "KSampler windowing"):
             try:
                 subject_file(root, bad, "what it is")
                 raise AssertionError(f"subject {bad!r} must be refused")
             except Failure:
                 pass
+        # a line distilled from older notes carries the day it was learned
+        finding(root, task_id, "holds", "seam gone at 16 overlap - bench row 12",
+                subject=ksampler, when="2026-11-02")
+        assert (f"- 2026-11-02 seam gone at 16 overlap - bench row 12 ({task_id})"
+                in shared.read_text(encoding="utf-8"))
+        for bad in ("02/11/2026", "2999-01-01"):
+            try:
+                finding(root, task_id, "holds", "never written", when=bad)
+                raise AssertionError(f"--date {bad!r} must be refused")
+            except Failure:
+                pass
+        if os.name == "nt":  # a scanner or a peer's git holds the file for a moment: wait it out
+            import ctypes
+            import threading
+            kernel = ctypes.windll.kernel32
+            kernel.CreateFileW.restype = ctypes.c_void_p
+            kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                           ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                           ctypes.c_void_p]
+            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+            handle = kernel.CreateFileW(str(shared), 0x80000000, 0, None, 3, 0, None)  # no sharing
+            assert handle and handle != ctypes.c_void_p(-1).value, "could not hold the file"
+            threading.Timer(0.3, kernel.CloseHandle, [handle]).start()
+            assert finding(root, task_id, "trap", "written while the file was held",
+                           subject=ksampler)[2]
+            assert "written while the file was held" in shared.read_text(encoding="utf-8")
+        left = [p.name for kind in ("*.lock", "*.new") for p in root.rglob(kind)]
+        assert not left, f"left behind: {left}"
         # a project that keeps its research elsewhere says so in its profile
         profile = board_root / "project-profile.md"
         profile.write_text("---\nmode: x\nresearch_root: notes/found\n---\n# P\n", encoding="utf-8")

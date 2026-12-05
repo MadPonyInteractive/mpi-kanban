@@ -42,7 +42,7 @@ documents both: its flow, and every technique it learned something about.
 
 `<research_root>` is `docs/research` unless the frontmatter of
 `.agents/mpi-kanban/project-profile.md` carries `research_root: <folder>`. A
-subject is a folder path under it, one or two levels deep.
+subject is a folder path under it, up to three levels deep.
 
 ## The map
 
@@ -122,10 +122,15 @@ python "${CLAUDE_PLUGIN_ROOT}/skills/mpi-lib/scripts/task_ops.py" subject <id> <
   name cannot fork one technique into two folders.
 - **`subject`** lists a subject on a card without writing a finding: do it for
   every technique the card's work touches.
+- **`--date YYYY-MM-DD`** is for a line distilled from older notes or an old
+  handoff: the day it was learned, not the day it was filed. Without it the
+  line is dated from the clock.
 
 The commands create files on first use, date each line from the clock, put it
 under the right heading, refuse to write the same text twice, and lock the file
-while writing, because several sessions on one subject is the normal case.
+while writing, because several sessions on one subject is the normal case. A
+file another program holds for a moment (a scanner, a peer's `git add`) is
+waited out; `findings.md.lock` and `findings.md.new` are the write in progress.
 Editing a file by hand is fine; it is plain Markdown.
 
 - **One line per finding.** What, why, and where the evidence is: a run id, a
