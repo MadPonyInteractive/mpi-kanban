@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-05
+
 ### Added
 
 - **Sessions now keep what they learn, and share it by subject.** A finding
@@ -1436,7 +1438,8 @@ workers over several windows on one repo.
   and `mpi-continue`. New skill `mpi-cleanup` added for workflow artifact
   garbage collection.
 
-[Unreleased]: https://github.com/MadPonyInteractive/mpi-kanban/compare/v1.10.2...HEAD
+[Unreleased]: https://github.com/MadPonyInteractive/mpi-kanban/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/MadPonyInteractive/mpi-kanban/compare/v1.10.2...v1.11.0
 [1.10.2]: https://github.com/MadPonyInteractive/mpi-kanban/compare/v1.10.1...v1.10.2
 [1.10.1]: https://github.com/MadPonyInteractive/mpi-kanban/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/MadPonyInteractive/mpi-kanban/compare/v1.9.1...v1.10.0
